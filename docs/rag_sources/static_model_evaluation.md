@@ -1,5 +1,5 @@
 ---
-document_id: static_model_evaluation_v1
+document_id: static_model_evaluation_v2
 document_type: static_model_documentation
 model_version: cnn_lstm_v1_frozen
 dynamic_data: false
@@ -19,8 +19,13 @@ Dynamic production data must be retrieved separately from the backend.
 
 - Production model: CNN-LSTM
 - Model version: cnn_lstm_v1_frozen
-- Forecast origin: 12:00 UTC
-- Forecast horizon: 24 consecutive hours
+- Forecast origin: 00:00 Europe/Berlin on the delivery day (D+1)
+- Scheduled runs: 06:00, 07:00 and 08:00 UTC on the day before delivery
+- Deadline: 12:00 Europe/Berlin on the day before delivery, when the EPEX
+  day-ahead auction closes; a run after this point is recorded as missed
+- Forecast horizon: the 24 hours of the delivery day (23 on the spring
+  clock-change day; the 25th hour of the autumn clock-change day is not
+  forecast)
 - Engineered input window: 168 hours
 - Minimum raw history required: 336 hours
 - Canonical storage timezone: UTC
@@ -69,8 +74,17 @@ These metrics use all available hourly forecast origins.
 |                         12 |              109 | Daily naive  | 2616 | 27.3373 | 38.577  | 60.8443 |       112.758  |             140 |
 |                         12 |              109 | Weekly naive | 2616 | 27.3965 | 37.2506 | 62.5679 |       115.5    |             140 |
 
-These metrics only use forecasts issued at 12:00 UTC and therefore correspond
-more closely to the planned deployment schedule.
+These metrics only use forecasts issued at 12:00 UTC, the schedule used until
+December 2026 (version 1).
+
+## Historical pre-auction schedule metrics
+
+Version 2 forecasts the next Berlin delivery day and runs before the auction
+closes. Replaying that schedule on 208 days (5 February to 30 August 2024),
+with the last 17 hours of actual load estimated from forecast load exactly as
+in production, gave an MAE of about 20.3 EUR/MWh. With complete actual load it
+was 20.2 EUR/MWh, and the version 1 schedule scored 19.3 EUR/MWh on the same
+days. A same-hour-last-week forecast scored 26.1 EUR/MWh.
 
 ## Historical subset evaluation
 
@@ -129,8 +143,34 @@ feature calculations require a 168-hour warm-up period.
 The model uses historical actual load and historical forecast-load values. It
 does not use future actual load.
 
-Missing input values must cause the production prediction to fail safely.
-The backend must not refit scalers or silently invent missing model inputs.
+The backend never refits scalers. Missing input hours are handled by the
+version 2 gap-filling rules described below; every estimated value is flagged
+and stored with its method.
+
+## Missing-data handling
+
+SMARD sometimes publishes hours with no value. Version 2 handles them in
+this order:
+
+1. Missing prices are first taken from Energy-Charts (Fraunhofer ISE), which
+   republishes the same official auction prices. These count as real data.
+2. A gap of 3 hours or less with real values on both sides is filled with a
+   straight line between those values.
+3. A longer gap is filled hour by hour with the average of the real values at
+   the same hour 7 days earlier, 1 day earlier and 1 day later. The later
+   value is only used if it is before the forecast origin.
+4. Prices in the 12 hours before the origin are never estimated by a long-gap
+   rule; the run waits and retries instead.
+5. Missing actual load is estimated from the TSO forecast load for the same
+   hours, multiplied by the median ratio of actual to forecast load over the
+   last 168 real hours.
+6. Safety limits: at most 72 filled price hours and 96 filled load hours per
+   input window, and no filled price may lie more than 10% of the window's
+   price range outside that range.
+
+Filled prices are never used to evaluate a forecast. In tests on 208 days the
+rules changed the forecast error by less than 0.5% for price gaps that ended
+at least 12 hours before the origin.
 
 ## Methodological limitations
 
@@ -144,7 +184,19 @@ require a future retraining experiment.
 
 Historical performance does not guarantee current performance. Production
 performance must be recalculated daily using the previous scheduled forecast
-and its corresponding 24 actual prices.
+and its corresponding actual prices.
+
+## Performance after training
+
+Replaying the frozen model on every day from September 2024 to December 2026
+showed an MAE of 26.4 EUR/MWh (September 2024 to September 2025) and
+33.7 EUR/MWh (October 2025 to December 2026). The same-hour-last-week forecast
+scored 35.8 and 46.0 EUR/MWh in those periods, so the model stayed about 27%
+better. Errors grew mainly because prices became more volatile. The model is
+weakest in sunny months: from May to August 2026 it was only 7-11% better than
+the weekly benchmark, and in August 2026 it was 9% worse, because it cannot see
+tomorrow's solar output. Retraining with wind and solar forecasts is the
+planned fix.
 
 ## Static and dynamic RAG separation
 

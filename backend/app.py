@@ -19,7 +19,7 @@ from forecast.rag import answer_question
 from forecast.timeutils import UTC, iso_utc, local_fields
 
 
-app = FastAPI(title="Electricity Forecast API", version="1.0.0")
+app = FastAPI(title="Electricity Forecast API", version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins(),
@@ -72,8 +72,28 @@ def _job_authorized(request: Request) -> bool:
     return hmac.compare_digest(request.headers.get("authorization", ""), f"Bearer {secret}")
 
 
+def _optional_iso(value) -> str | None:
+    return iso_utc(value) if value is not None else None
+
+
+def _input_quality(run: dict) -> dict:
+    quality = run.get("input_quality") or {}
+    recovered = run.get("recovered_price_hours") or 0
+    return {
+        "filled_price_hours": run.get("filled_price_hours") or 0,
+        "filled_load_actual_hours": run.get("filled_load_actual_hours") or 0,
+        "filled_load_forecast_hours": run.get("filled_load_forecast_hours") or 0,
+        "recovered_price_hours": recovered,
+        "fill_methods": quality.get("fill_methods", {}),
+        "gaps": quality.get("gaps", {}),
+        "data_sources": ["SMARD"] + (["Energy-Charts / Fraunhofer ISE (CC BY 4.0)"] if recovered else []),
+    }
+
+
 def _serialize_forecast(run: dict, rows: list[dict]) -> dict:
     origin_local, origin_zone = local_fields(run["forecast_origin_utc"])
+    gate_closure = run.get("gate_closure_utc")
+    generated = run.get("generated_at")
     return {
         "schema_version": "1.0",
         "status": run["status"],
@@ -82,6 +102,13 @@ def _serialize_forecast(run: dict, rows: list[dict]) -> dict:
         "forecast_origin_local": origin_local,
         "forecast_origin_timezone": origin_zone,
         "generated_at_utc": iso_utc(run["generated_at"]),
+        "delivery_date": run["delivery_date"].isoformat() if run.get("delivery_date") else None,
+        "delivery_hours": run.get("delivery_hours"),
+        "gate_closure_utc": _optional_iso(gate_closure),
+        "issued_before_gate_closure": (
+            bool(generated < gate_closure) if generated is not None and gate_closure is not None else None
+        ),
+        "input_quality": _input_quality(run),
         "rows": [
             {
                 "horizon": row["horizon"],
@@ -97,9 +124,10 @@ def _serialize_forecast(run: dict, rows: list[dict]) -> dict:
 
 def _evaluation_payload(evaluation: dict) -> dict:
     complete = evaluation["status"] == "complete"
+    expected = evaluation.get("expected_actual_hours") or 24
     metrics = (
         {
-            "evaluated_hours": 24,
+            "evaluated_hours": expected,
             "mae_eur_mwh": evaluation["mae_eur_mwh"],
             "rmse_eur_mwh": evaluation["rmse_eur_mwh"],
             "smape_pct": evaluation["smape_pct"],
@@ -128,9 +156,14 @@ def _evaluation_payload(evaluation: dict) -> dict:
         "model_version": evaluation["model_version"],
         "forecast_origin_utc": iso_utc(evaluation["forecast_origin_utc"]),
         "available_actual_hours": evaluation["available_actual_hours"],
+        "expected_actual_hours": expected,
         "metrics": metrics,
         "worst_hour": worst,
-        "message": "Evaluation complete." if complete else "Evaluation is waiting for all 24 actual prices.",
+        "message": (
+            "Evaluation complete."
+            if complete
+            else f"Evaluation is waiting for all {expected} actual prices."
+        ),
     }
 
 
@@ -159,6 +192,7 @@ def current_evaluation_series():
         "schema_version": "1.0",
         "status": evaluation["status"],
         "forecast_origin_utc": iso_utc(evaluation["forecast_origin_utc"]),
+        "expected_actual_hours": evaluation.get("expected_actual_hours") or 24,
         "rows": [
             {
                 "horizon": row["horizon"],
@@ -195,11 +229,11 @@ def ask(body: AskRequest, request: Request):
 
 @app.get("/api/jobs/daily-forecast")
 @app.post("/api/jobs/daily-forecast")
-def daily_forecast(request: Request):
+def daily_forecast(request: Request, dry_run: bool = False):
     if not _job_authorized(request):
         raise HTTPException(status_code=401, detail="Unauthorized.")
     try:
-        result = run_daily_forecast()
+        result = run_daily_forecast(dry_run=dry_run)
     except JobInProgress as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return JSONResponse(result, status_code=202 if result["status"] == "pending" else 200)
@@ -231,6 +265,8 @@ def health():
             {
                 "forecast_origin_utc": iso_utc(run["forecast_origin_utc"]),
                 "status": run["status"],
+                "delivery_date": run["delivery_date"].isoformat() if run.get("delivery_date") else None,
+                "error_code": run.get("error_code"),
             }
             if run
             else None

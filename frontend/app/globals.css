@@ -63,6 +63,7 @@ dd { margin: 12px 0 0; color: var(--heading); font-size: 1rem; font-weight: 600;
 .section-heading { display: flex; justify-content: space-between; align-items: end; gap: 20px; margin-bottom: 22px; }
 .section-label { color: var(--market); font-size: .72rem; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; margin-bottom: 8px; }
 .unit, .table-hint { color: var(--muted); font-size: .74rem; font-weight: 500; letter-spacing: .07em; text-transform: uppercase; white-space: nowrap; }
+.data-quality { margin: 14px 0 0; color: var(--muted); font-size: .8rem; line-height: 1.55; }
 
 .chart { width: 100%; height: 360px; border: 1px solid rgba(212, 225, 230, .8); border-radius: 16px; background: linear-gradient(180deg, rgba(64, 126, 140, .055), rgba(255, 255, 255, .42)); padding: 14px 6px 4px; overflow: hidden; }
 .chart-small { height: 310px; }

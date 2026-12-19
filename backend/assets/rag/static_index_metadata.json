@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
-  "source_fingerprint": "7413f9cc10871d665e160b78570be84153faf6290e29d1e2ba4843831381d9fd",
+  "source_fingerprint": "2313a7d0f0acc438dca3da98d2bbd4c4cd48f70dccd27e488770d669ecda9ae0",
   "embedding_model": "gemini-embedding-2",
   "embedding_dimension": 768,
-  "chunk_count": 14,
+  "chunk_count": 19,
   "contains_dynamic_data": false
 }

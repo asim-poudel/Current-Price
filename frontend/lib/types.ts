@@ -6,12 +6,34 @@ export type ForecastRow = {
   predicted_price_eur_mwh: number;
 };
 
+export type GapRange = {
+  start_utc: string;
+  end_utc: string;
+  hours: number;
+  method: string;
+};
+
+export type InputQuality = {
+  filled_price_hours: number;
+  filled_load_actual_hours: number;
+  filled_load_forecast_hours: number;
+  recovered_price_hours: number;
+  fill_methods: Record<string, number>;
+  gaps: Record<string, GapRange[]>;
+  data_sources: string[];
+};
+
 export type Forecast = {
   schema_version: "1.0";
   status: string;
   model_version: string;
   forecast_origin_utc: string;
   generated_at_utc: string;
+  delivery_date?: string | null;
+  delivery_hours?: number | null;
+  gate_closure_utc?: string | null;
+  issued_before_gate_closure?: boolean | null;
+  input_quality?: InputQuality;
   rows: ForecastRow[];
 };
 
@@ -20,6 +42,7 @@ export type Evaluation = {
   status: "pending" | "complete";
   forecast_origin_utc: string;
   available_actual_hours: number;
+  expected_actual_hours?: number;
   metrics: null | {
     mae_eur_mwh: number;
     rmse_eur_mwh: number;
@@ -48,7 +71,7 @@ export type Health = {
   status: "ok" | "degraded";
   model_version: string;
   checks: { model: "ok" | "error"; database: "ok" | "error" };
-  latest_job: null | { forecast_origin_utc: string; status: string };
+  latest_job: null | { forecast_origin_utc: string; status: string; delivery_date?: string | null; error_code?: string | null };
 };
 
 export type ApiError = {

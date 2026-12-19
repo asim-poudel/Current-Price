@@ -4,15 +4,15 @@
   "contains_live_data": false,
   "assets": {
     "static_embeddings.npy": {
-      "sha256": "9917a58c381627b112e7596a4f0401866244721bb84b8bae3b2e7615b50d54f4",
-      "size_bytes": 43136
+      "sha256": "d1e20a2125c236ad77e5a8c1caf245d4d4cd9beff96cd387ee3b014480bec275",
+      "size_bytes": 58496
     },
     "static_chunks.json": {
-      "sha256": "255dab543dc2cd1617f61fae3b43d31811c143818fec1667d24eb856402e5a70",
-      "size_bytes": 11861
+      "sha256": "f11d7ec0199807de8d975233fef34167d7982b8f98eb3b0b8c3495d85adfc574",
+      "size_bytes": 16974
     },
     "static_index_metadata.json": {
-      "sha256": "9fe16ababf1fe242eae12547d2bad5181d65e2c751fd7bb455a3139d67167d6e",
+      "sha256": "60b51262d542f029a0e072fabe8f6e15966c0a31ffa60cc075f0835153a6ff56",
       "size_bytes": 249
     },
     "rag_config.json": {
