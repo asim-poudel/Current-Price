@@ -1,5 +1,5 @@
 import Image from "next/image";
-import type { DashboardData, ForecastRow } from "@/lib/types";
+import type { DashboardData, Forecast, ForecastRow } from "@/lib/types";
 import { ComparisonChart } from "./ComparisonChart";
 import { ForecastChart } from "./ForecastChart";
 import { QuestionBar } from "./QuestionBar";
@@ -8,6 +8,9 @@ const number = (value: number | null | undefined, unit = "") => value == null ? 
 const date = (value: string) => new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(new Date(value));
 const delivery = (value: string, timeZone: string) => new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone }).format(new Date(value));
 const zoneLabel = (value: string) => value.replace(/[()]/g, "").replace(/\s+/g, " ").trim();
+const day = (value: string) => new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${value}T00:00:00Z`));
+const time = (value: string) => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" }).format(new Date(value));
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 function berlinHeading(rows: ForecastRow[]) {
   const zones = new Set(rows.map((row) => zoneLabel(row.german_timezone)));
@@ -21,13 +24,15 @@ export function Dashboard({ health, forecast: forecastResult, evaluation: evalua
   const connection = connectionState(health, forecastResult.issue?.status, forecast?.forecast_origin_utc);
   const questionEnabled = health.data?.checks?.database === "ok";
   const hasMixedBerlinZones = new Set(forecast?.rows.map((row) => zoneLabel(row.german_timezone))).size > 1;
+  const showingOlderForecast = connection.label === "Data pending" || connection.label === "Forecast missed";
+  const recoveredHours = forecast?.input_quality?.recovered_price_hours ?? 0;
 
   return (
     <main>
       <header className="masthead">
         <p className="market-label">Germany - Day-ahead market</p>
         <h1><Image className="title-icon" src="/current-price-icon.png" alt="" width={425} height={419} priority />Current Price</h1>
-        <p className="project-description">Current Price uses recent SMARD market and grid data to forecast Germany&apos;s next 24 day-ahead electricity prices. It also compares the previous forecast with observed prices and explains the model&apos;s latest performance.</p>
+        <p className="project-description">Current Price uses recent SMARD market and grid data to forecast tomorrow&apos;s German day-ahead electricity prices before the auction closes at 12:00 Berlin time. It also compares the previous forecast with the auction results and explains the model&apos;s latest performance.</p>
       </header>
 
       <dl className="status-grid" aria-label="Forecast service summary">
@@ -45,21 +50,22 @@ export function Dashboard({ health, forecast: forecastResult, evaluation: evalua
 
       <section className="dashboard-card forecast-chart-card" aria-labelledby="forecast-title">
         <div className="section-heading">
-          <div><p className="section-label">{connection.label === "Data pending" ? "Last completed forecast" : "Next 24 delivery hours"}</p><h2 id="forecast-title">Day-ahead price path</h2></div>
+          <div><p className="section-label">{showingOlderForecast ? "Last completed forecast" : forecast?.delivery_date ? `Delivery day ${day(forecast.delivery_date)}` : "Next 24 delivery hours"}</p><h2 id="forecast-title">Day-ahead price path</h2></div>
           <p className="unit">EUR / MWh</p>
         </div>
         {forecast?.rows.length ? <ForecastChart rows={forecast.rows} /> : <Empty text={connection.emptyMessage} />}
+        {forecast?.rows.length ? <InputQualityNote forecast={forecast} /> : null}
       </section>
 
       {forecast?.rows.length ? (
         <section className="dashboard-card forecast-table-card" aria-labelledby="forecast-table-title">
           <div className="section-heading table-heading">
-            <div><p className="section-label">24 hourly values</p><h2 id="forecast-table-title">Hourly forecast</h2></div>
+            <div><p className="section-label">{forecast.rows.length} hourly values</p><h2 id="forecast-table-title">Hourly forecast</h2></div>
             <p className="table-hint">Six rows visible</p>
           </div>
           <div className="table-wrap forecast-table" role="region" aria-label="Scrollable hourly electricity price forecast" tabIndex={0}>
             <table>
-              <caption className="sr-only">All 24 hourly forecast values</caption>
+              <caption className="sr-only">{`All ${forecast.rows.length} hourly forecast values`}</caption>
               <colgroup><col className="col-berlin" /><col className="col-utc" /><col className="col-price" /><col className="col-unit" /></colgroup>
               <thead><tr><th>{berlinHeading(forecast.rows)}</th><th>UTC time</th><th className="numeric">Price</th><th>Unit</th></tr></thead>
               <tbody>{forecast.rows.map((row) => <tr key={row.horizon}><td>{delivery(row.delivery_time_utc, "Europe/Berlin")}{hasMixedBerlinZones ? <small className="inline-zone">{zoneLabel(row.german_timezone).split(" ")[0]}</small> : null}</td><td>{delivery(row.delivery_time_utc, "UTC")}</td><td className={`numeric ${row.predicted_price_eur_mwh < 0 ? "negative" : ""}`}>{row.predicted_price_eur_mwh.toFixed(2)}</td><td>EUR/MWh</td></tr>)}</tbody>
@@ -72,7 +78,7 @@ export function Dashboard({ health, forecast: forecastResult, evaluation: evalua
       <section className="dashboard-card evaluation" aria-labelledby="evaluation-title">
         <div className="section-heading">
           <div><p className="section-label">Previous forecast</p><h2 id="evaluation-title">Prediction vs. observed price</h2></div>
-          {evaluation ? <span className={`status ${evaluation.status === "complete" ? "ok" : "pending"}`}>{evaluation.status === "complete" ? "24 / 24 actuals" : `${evaluation.available_actual_hours} / 24 actuals`}</span> : null}
+          {evaluation ? <span className={`status ${evaluation.status === "complete" ? "ok" : "pending"}`}>{`${evaluation.status === "complete" ? evaluation.expected_actual_hours ?? 24 : evaluation.available_actual_hours} / ${evaluation.expected_actual_hours ?? 24} actuals`}</span> : null}
         </div>
         <div className="evaluation-grid">
           <div>{series?.rows.length ? <ComparisonChart rows={series.rows} /> : <Empty text="The prior forecast comparison will appear after a forecast run." />}</div>
@@ -87,7 +93,7 @@ export function Dashboard({ health, forecast: forecastResult, evaluation: evalua
       </section>
 
       <QuestionBar enabled={questionEnabled} disabledReason={connection.questionMessage} />
-      <footer>• notjustauser • DATA SOURCE: SMARD</footer>
+      <footer>{`• notjustauser • DATA SOURCE: SMARD${recoveredHours > 0 ? " • ENERGY-CHARTS / FRAUNHOFER ISE (CC BY 4.0)" : ""}`}</footer>
     </main>
   );
 }
@@ -95,7 +101,7 @@ export function Dashboard({ health, forecast: forecastResult, evaluation: evalua
 function MobileForecast({ rows }: { rows: ForecastRow[] }) {
   return (
     <div className="forecast-mobile-scroll" role="region" aria-label="Scrollable hourly electricity price cards" tabIndex={0}>
-      <ul className="forecast-mobile" aria-label="All 24 hourly forecast values">
+      <ul className="forecast-mobile" aria-label={`All ${rows.length} hourly forecast values`}>
         {rows.map((row) => (
           <li key={row.horizon}>
             <div className="mobile-hour-time">
@@ -142,12 +148,36 @@ function connectionState(health: DashboardData["health"], forecastStatus?: numbe
     questionMessage: undefined,
     notice: { title: "Awaiting first forecast", message: "The service is ready; forecast values will appear after the daily job completes." },
   };
+  if (health.data.latest_job?.status === "missed" && forecastOrigin && health.data.latest_job.forecast_origin_utc !== forecastOrigin) return {
+    label: "Forecast missed", tone: "pending", emptyMessage: "The latest forecast could not be made before the auction closed.",
+    questionMessage: undefined,
+    notice: { title: "Forecast missed", message: `The auction for ${health.data.latest_job.delivery_date ? day(health.data.latest_job.delivery_date) : "the next delivery day"} closed before complete source data was available, so no forecast was made for it. The forecast shown is from ${date(forecastOrigin)} UTC.` },
+  };
   if (health.data.latest_job?.status === "pending" && forecastOrigin && health.data.latest_job.forecast_origin_utc !== forecastOrigin) return {
     label: "Data pending", tone: "pending", emptyMessage: "The latest forecast is waiting for complete source data.",
     questionMessage: undefined,
-    notice: { title: "Forecast update pending", message: `The latest scheduled run is waiting for complete source data. The forecast shown is from ${date(forecastOrigin)} UTC.` },
+    notice: { title: "Forecast update pending", message: `The latest scheduled run is waiting for complete source data and will retry before the auction closes. The forecast shown is from ${date(forecastOrigin)} UTC.` },
   };
   return { label: "Live", tone: "ok", emptyMessage: "No completed forecast is available yet.", questionMessage: undefined, notice: null };
+}
+
+function InputQualityNote({ forecast }: { forecast: Forecast }) {
+  const quality = forecast.input_quality;
+  const parts: string[] = [];
+  if (quality) {
+    if (quality.recovered_price_hours) parts.push(`${plural(quality.recovered_price_hours, "price hour")} taken from Energy-Charts`);
+    if (quality.filled_price_hours) parts.push(`${plural(quality.filled_price_hours, "price hour")} estimated`);
+    if (quality.filled_load_actual_hours) parts.push(`${plural(quality.filled_load_actual_hours, "actual-load hour")} estimated from the load forecast`);
+    if (quality.filled_load_forecast_hours) parts.push(`${plural(quality.filled_load_forecast_hours, "forecast-load hour")} estimated`);
+  }
+  const issued = forecast.gate_closure_utc && forecast.issued_before_gate_closure != null
+    ? forecast.issued_before_gate_closure
+      ? `Issued ${time(forecast.generated_at_utc)} UTC, before the auction closed at ${time(forecast.gate_closure_utc)} UTC.`
+      : `Issued ${time(forecast.generated_at_utc)} UTC, after the auction closed.`
+    : null;
+  if (!quality && !issued) return null;
+  const inputs = !quality ? null : parts.length ? `Inputs: ${parts.join(", ")}; all other hours are real data.` : "Inputs: all real SMARD data.";
+  return <p className="data-quality" data-testid="data-quality">{[issued, inputs].filter(Boolean).join(" ")}</p>;
 }
 
 function Metric({ label, value, unit, note }: { label: string; value: string; unit?: string; note?: string }) {

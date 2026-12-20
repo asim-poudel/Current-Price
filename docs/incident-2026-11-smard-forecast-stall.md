@@ -61,3 +61,15 @@ Recommended follow-up work:
 3. If forecasts for missed dates matter, build an explicit backfill path with date-specific weekly-block selection and tests. Do not silently impute missing prices or loads or substitute another source without validating units, timestamps, and model feature compatibility.
 
 **Lesson:** Treat source freshness, job completion, database health, and displayed forecast age as separate signals. The pipeline correctly refused incomplete input; the monitoring and page status did not make that distinction clear enough.
+
+## Resolution in version 2 (December 2026)
+
+Version 2 addresses the follow-up items above:
+
+1. **Backup source.** Missing prices are now requested from Energy-Charts (Fraunhofer ISE), which republishes the official EPEX auction prices. Its hourly averages matched SMARD on 99.9% of 1,320 compared hours, and it had the prices for both gaps in this incident. Recovered values are stored as real data with the source tag `energy_charts`.
+2. **Documented gap filling.** Gaps that remain are filled by fixed, tested rules (straight line up to 3 hours; otherwise the average of the same hour 7 days earlier, 1 day earlier and 1 day later). Price gaps right before the forecast origin are still never estimated: replaying this incident's 13-hour trailing price gap with the best statistical fill still raised the forecast error by about 14-20%, so the run waits for real data instead.
+3. **Retries.** The job now runs at 06:00, 07:00 and 08:00 UTC and forecasts the next Berlin delivery day before the 12:00 auction deadline. A run that cannot complete in time is recorded as `missed`, so the dashboard shows `Forecast missed` instead of a stale `pending`.
+4. **Provenance.** Every stored value carries its source, each forecast run records how many hours were recovered or estimated, and the dashboard shows this next to the forecast.
+
+Replaying the run for delivery day 20 December 2026, when SMARD was again missing a full day of prices, the version 2 job recovered all 24 hours from Energy-Charts and completed normally. Full details: `docs/v2updates.pdf`.
+

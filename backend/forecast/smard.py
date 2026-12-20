@@ -26,6 +26,12 @@ class SourceDataIncomplete(SmardError):
     pass
 
 
+# SMARD serves hourly data in weekly files. Five files always cover the
+# 504 hours (21 days) the gap-filling rules need before a forecast origin,
+# even when the newest file holds only tomorrow's prices.
+WEEKLY_BLOCKS = 5
+
+
 def _get_json(url: str, attempts: int = 3) -> dict:
     last_error: Exception | None = None
     for attempt in range(attempts):
@@ -45,14 +51,14 @@ def _get_json(url: str, attempts: int = 3) -> dict:
     raise SmardError("SMARD request failed after retries.") from last_error
 
 
-def _fetch_series(filter_id: int, region: str) -> dict[datetime, float]:
+def _fetch_series(filter_id: int, region: str, blocks: int = WEEKLY_BLOCKS) -> dict[datetime, float]:
     index = _get_json(f"{BASE_URL}/{filter_id}/{region}/index_hour.json")
     timestamps = index.get("timestamps")
-    if not isinstance(timestamps, list) or len(timestamps) < 3:
-        raise SmardError("SMARD index did not contain three hourly windows.")
+    if not isinstance(timestamps, list) or len(timestamps) < blocks:
+        raise SmardError(f"SMARD index did not contain {blocks} hourly windows.")
 
     result: dict[datetime, float] = {}
-    for window_start in sorted(set(timestamps))[-3:]:
+    for window_start in sorted(set(timestamps))[-blocks:]:
         if not isinstance(window_start, int):
             raise SmardError("SMARD index contained an invalid timestamp.")
         url = (
@@ -79,28 +85,18 @@ def _fetch_series(filter_id: int, region: str) -> dict[datetime, float]:
     return result
 
 
-def fetch_observations(origin_utc: datetime) -> list[dict]:
-    origin_utc = origin_utc.astimezone(UTC)
-    series = {
-        name: _fetch_series(filter_id, region)
-        for name, (filter_id, region) in SERIES.items()
-    }
-    expected = [origin_utc - timedelta(hours=336 - offset) for offset in range(336)]
-    observations = []
-    missing: list[datetime] = []
-    for timestamp in expected:
-        if any(timestamp not in values for values in series.values()):
-            missing.append(timestamp)
-            continue
-        observations.append(
-            {
-                "timestamp_utc": timestamp,
-                **{name: values[timestamp] for name, values in series.items()},
-            }
-        )
-    if missing:
-        rendered = ", ".join(item.isoformat() for item in missing[:5])
-        raise SourceDataIncomplete(
-            f"SMARD does not yet have all 336 required hours; missing {len(missing)}: {rendered}"
-        )
-    return observations
+def fetch_window(start_utc: datetime, hours: int) -> dict[str, dict[datetime, float]]:
+    """Real SMARD values for ``hours`` hourly timestamps starting at ``start_utc``.
+
+    Missing hours are simply absent from the returned dictionaries; deciding
+    what to do about them is the job of the gap-filling step.
+    """
+    start_utc = start_utc.astimezone(UTC)
+    wanted = {start_utc + timedelta(hours=offset) for offset in range(hours)}
+    window: dict[str, dict[datetime, float]] = {}
+    for name, (filter_id, region) in SERIES.items():
+        values = _fetch_series(filter_id, region)
+        window[name] = {timestamp: value for timestamp, value in values.items() if timestamp in wanted}
+        if not window[name]:
+            raise SourceDataIncomplete(f"SMARD returned no {name} values for the input window.")
+    return window

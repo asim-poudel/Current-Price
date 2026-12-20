@@ -10,8 +10,8 @@
     "chunk_id": "static_model_evaluation:production_configuration:1",
     "source_id": "static_model_evaluation",
     "title": "Production configuration",
-    "text": "Production configuration\n\n- Production model: CNN-LSTM\n- Model version: cnn_lstm_v1_frozen\n- Forecast origin: 12:00 UTC\n- Forecast horizon: 24 consecutive hours\n- Engineered input window: 168 hours\n- Minimum raw history required: 336 hours\n- Canonical storage timezone: UTC\n- Display timezone: Europe/Berlin\n- Automatic retraining: disabled\n- Target unit: EUR/MWh",
-    "text_sha256": "2f59a5065578d847243966d2bfdc881530d8e63f27471fe420eeeacaa42423d9"
+    "text": "Production configuration\n\n- Production model: CNN-LSTM\n- Model version: cnn_lstm_v1_frozen\n- Forecast origin: 00:00 Europe/Berlin on the delivery day (D+1)\n- Scheduled runs: 06:00, 07:00 and 08:00 UTC on the day before delivery\n- Deadline: 12:00 Europe/Berlin on the day before delivery, when the EPEX\n  day-ahead auction closes; a run after this point is recorded as missed\n- Forecast horizon: the 24 hours of the delivery day (23 on the spring\n  clock-change day; the 25th hour of the autumn clock-change day is not\n  forecast)\n- Engineered input window: 168 hours\n- Minimum raw history required: 336 hours\n- Canonical storage timezone: UTC\n- Display timezone: Europe/Berlin\n- Automatic retraining: disabled\n- Target unit: EUR/MWh",
+    "text_sha256": "3bdd225015761411693245c9eb2d2a0dda7c87423f3c3401d9505c4a10255722"
   },
   {
     "chunk_id": "static_model_evaluation:cnn_lstm_architecture:1",
@@ -38,8 +38,15 @@
     "chunk_id": "static_model_evaluation:historical_12_00_utc_metrics:1",
     "source_id": "static_model_evaluation",
     "title": "Historical 12:00 UTC metrics",
-    "text": "Historical 12:00 UTC metrics\n\n|   forecast_origin_hour_utc |   forecast_count | model        |    N |     MAE |    RMSE |   sMAPE |   MAPE_guarded |   MAPE_excluded |\n|---------------------------:|-----------------:|:-------------|-----:|--------:|--------:|--------:|---------------:|----------------:|\n|                         12 |              109 | CNN-LSTM     | 2616 | 21.0239 | 27.7876 | 48.0606 |        99.1261 |             140 |\n|                         12 |              109 | LSTM         | 2616 | 22.2755 | 29.4323 | 48.0395 |       119.349  |             140 |\n|                         12 |              109 | Daily naive  | 2616 | 27.3373 | 38.577  | 60.8443 |       112.758  |             140 |\n|                         12 |              109 | Weekly naive | 2616 | 27.3965 | 37.2506 | 62.5679 |       115.5    |             140 |\n\nThese metrics only use forecasts issued at 12:00 UTC and therefore correspond\nmore closely to the planned deployment schedule.",
-    "text_sha256": "f7dea0e19efe771278b21337f07f908064867006098279abbcd819377baad142"
+    "text": "Historical 12:00 UTC metrics\n\n|   forecast_origin_hour_utc |   forecast_count | model        |    N |     MAE |    RMSE |   sMAPE |   MAPE_guarded |   MAPE_excluded |\n|---------------------------:|-----------------:|:-------------|-----:|--------:|--------:|--------:|---------------:|----------------:|\n|                         12 |              109 | CNN-LSTM     | 2616 | 21.0239 | 27.7876 | 48.0606 |        99.1261 |             140 |\n|                         12 |              109 | LSTM         | 2616 | 22.2755 | 29.4323 | 48.0395 |       119.349  |             140 |\n|                         12 |              109 | Daily naive  | 2616 | 27.3373 | 38.577  | 60.8443 |       112.758  |             140 |\n|                         12 |              109 | Weekly naive | 2616 | 27.3965 | 37.2506 | 62.5679 |       115.5    |             140 |\n\nThese metrics only use forecasts issued at 12:00 UTC, the schedule used until\nDecember 2026 (version 1).",
+    "text_sha256": "aeecef867c818575dca5edfa83d41cfc8cfb2850091982e4f14e660a964d14c5"
+  },
+  {
+    "chunk_id": "static_model_evaluation:historical_pre_auction_schedule_metrics:1",
+    "source_id": "static_model_evaluation",
+    "title": "Historical pre-auction schedule metrics",
+    "text": "Historical pre-auction schedule metrics\n\nVersion 2 forecasts the next Berlin delivery day and runs before the auction\ncloses. Replaying that schedule on 208 days (5 February to 30 August 2024),\nwith the last 17 hours of actual load estimated from forecast load exactly as\nin production, gave an MAE of about 20.3 EUR/MWh. With complete actual load it\nwas 20.2 EUR/MWh, and the version 1 schedule scored 19.3 EUR/MWh on the same\ndays. A same-hour-last-week forecast scored 26.1 EUR/MWh.",
+    "text_sha256": "ab297492d6bcd495e76461f67c4e3aaed438c0d3a149b8d114f064dbc6fd04ea"
   },
   {
     "chunk_id": "static_model_evaluation:historical_subset_evaluation:1",
@@ -73,15 +80,29 @@
     "chunk_id": "static_model_evaluation:input_rules:1",
     "source_id": "static_model_evaluation",
     "title": "Input rules",
-    "text": "Input rules\n\nThe production model requires exactly 168 complete engineered hourly rows.\n\nThe raw-data pipeline requires at least 336 continuous hours because the\nfeature calculations require a 168-hour warm-up period.\n\nThe model uses historical actual load and historical forecast-load values. It\ndoes not use future actual load.\n\nMissing input values must cause the production prediction to fail safely.\nThe backend must not refit scalers or silently invent missing model inputs.",
-    "text_sha256": "89780398b06dc06b77995a2128d3796f632608a1a91dcd2fd67c0c7c679d734e"
+    "text": "Input rules\n\nThe production model requires exactly 168 complete engineered hourly rows.\n\nThe raw-data pipeline requires at least 336 continuous hours because the\nfeature calculations require a 168-hour warm-up period.\n\nThe model uses historical actual load and historical forecast-load values. It\ndoes not use future actual load.\n\nThe backend never refits scalers. Missing input hours are handled by the\nversion 2 gap-filling rules described below; every estimated value is flagged\nand stored with its method.",
+    "text_sha256": "378fe3c051d541971cfb5bfb160c2fc095e9352f97ab307045a97d007fe209d9"
+  },
+  {
+    "chunk_id": "static_model_evaluation:missing_data_handling:1",
+    "source_id": "static_model_evaluation",
+    "title": "Missing-data handling",
+    "text": "Missing-data handling\n\nSMARD sometimes publishes hours with no value. Version 2 handles them in\nthis order:\n\n1. Missing prices are first taken from Energy-Charts (Fraunhofer ISE), which\n   republishes the same official auction prices. These count as real data.\n2. A gap of 3 hours or less with real values on both sides is filled with a\n   straight line between those values.\n3. A longer gap is filled hour by hour with the average of the real values at\n   the same hour 7 days earlier, 1 day earlier and 1 day later. The later\n   value is only used if it is before the forecast origin.\n4. Prices in the 12 hours before the origin are never estimated by a long-gap\n   rule; the run waits and retries instead.\n5. Missing actual load is estimated from the TSO forecast load for the same\n   hours, multiplied by the median ratio of actual to forecast load over the\n   last 168 real hours.\n6. Safety limits: at most 72 filled price hours and 96 filled load hours per\n   input window, and no filled price may lie more than 10% of the window's\n   price range outside that range.\n\nFilled prices are never used to evaluate a forecast. In tests on 208 days the\nrules changed the forecast error by less than 0.5% for price gaps that ended\nat least 12 hours before the origin.",
+    "text_sha256": "e7bd393cecd0bd5958662a79d63deab1acfc3ffbd10f09306bf48368545ae560"
   },
   {
     "chunk_id": "static_model_evaluation:methodological_limitations:1",
     "source_id": "static_model_evaluation",
     "title": "Methodological limitations",
-    "text": "Methodological limitations\n\nThe historical test period was inspected during model development and should\nbe described as a development evaluation rather than a fully untouched\npublication-grade holdout.\n\nForecast windows near chronological split boundaries contain overlapping\n24-hour target periods. Completely correcting the training boundary would\nrequire a future retraining experiment.\n\nHistorical performance does not guarantee current performance. Production\nperformance must be recalculated daily using the previous scheduled forecast\nand its corresponding 24 actual prices.",
-    "text_sha256": "c6a76245fb8b9d5e4fddd451ca19031f6a4c443875a43a23dcc9f7a3641f892c"
+    "text": "Methodological limitations\n\nThe historical test period was inspected during model development and should\nbe described as a development evaluation rather than a fully untouched\npublication-grade holdout.\n\nForecast windows near chronological split boundaries contain overlapping\n24-hour target periods. Completely correcting the training boundary would\nrequire a future retraining experiment.\n\nHistorical performance does not guarantee current performance. Production\nperformance must be recalculated daily using the previous scheduled forecast\nand its corresponding actual prices.",
+    "text_sha256": "109d62a8187a2b1781da5ec2889a28badcd608796424ca4e0aef658bf2956a87"
+  },
+  {
+    "chunk_id": "static_model_evaluation:performance_after_training:1",
+    "source_id": "static_model_evaluation",
+    "title": "Performance after training",
+    "text": "Performance after training\n\nReplaying the frozen model on every day from September 2024 to December 2026\nshowed an MAE of 26.4 EUR/MWh (September 2024 to September 2025) and\n33.7 EUR/MWh (October 2025 to December 2026). The same-hour-last-week forecast\nscored 35.8 and 46.0 EUR/MWh in those periods, so the model stayed about 27%\nbetter. Errors grew mainly because prices became more volatile. The model is\nweakest in sunny months: from May to August 2026 it was only 7-11% better than\nthe weekly benchmark, and in August 2026 it was 9% worse, because it cannot see\ntomorrow's solar output. Retraining with wind and solar forecasts is the\nplanned fix.",
+    "text_sha256": "f6aa7eb3c271ff84494fc102658cf942055bf6da9ef4d4f8cbe711dfbdd81d42"
   },
   {
     "chunk_id": "static_model_evaluation:static_and_dynamic_rag_separation:1",
@@ -94,7 +115,21 @@
     "chunk_id": "cnn_lstm_config:model_contract:1",
     "source_id": "cnn_lstm_config",
     "title": "Frozen model contract",
-    "text": "Frozen CNN-LSTM configuration\n\nbatch_size: 64\ncanonical_timezone: UTC\ncontract_version: 1\nconv1_filters: 32\nconv1_kernel: 3\nconv2_filters: 32\nconv2_kernel: 3\ndense_dropout: 0.2\ndense_units: 64\ndisplay_timezone: Europe/Berlin\nengineered_input_hours: 168\nfeatures_cols: load_actual_mwh, load_forecast_mwh, hour_sin, hour_cos, dow_sin, dow_cos, weekend, price_lag_1, price_lag_24, price_lag_48, price_lag_168, price_roll_mean_24, price_roll_std_24, price_roll_mean_168, price_roll_std_168\nhorizon: 24\ninput_frequency: 1h\ninput_shape: 168, 15\nlearning_rate: 0.001\nlookback: 168\nloss: Huber\nlstm_dropout: 0.2\nlstm_units: 64\nmax_epochs: 125\nminimum_raw_history_hours: 336\nmissing_input_policy: reject_forecast\nmodel: CNN-LSTM\nmodel_format: keras\nmodel_version: cnn_lstm_v1_frozen\noffline_test_first_origin_utc: 2024-05-15 05:00:00+00:00\noffline_test_last_origin_utc: 2024-08-31 19:00:00+00:00\noptimizer: Adam\noutput_shape: 24\npadding: causal\npool_size: 2\nretraining_policy: frozen_no_daily_fit\nscheduled_forecast_hour_utc: 12\nseed: 56\ntarget_col: price_eur_mwh\ntraining_first_origin_utc: 2022-09-07 19:00:00+00:00\ntraining_last_origin_utc: 2024-01-27 13:00:00+00:00",
-    "text_sha256": "b154eaadda2214d76831fca468cf8fab76d4a8342046f5638b3c46db019764c3"
+    "text": "Frozen CNN-LSTM configuration",
+    "text_sha256": "e155c0aba566bf10d275607117f13c226d3e5293767d2ddd2163bc9c92d37744"
+  },
+  {
+    "chunk_id": "cnn_lstm_config:model_contract:2",
+    "source_id": "cnn_lstm_config",
+    "title": "Frozen model contract",
+    "text": "batch_size: 64 canonical_timezone: UTC contract_version: 1 conv1_filters: 32 conv1_kernel: 3 conv2_filters: 32 conv2_kernel: 3 dense_dropout: 0.2 dense_units: 64 display_timezone: Europe/Berlin engineered_input_hours: 168 features_cols: load_actual_mwh, load_forecast_mwh, hour_sin, hour_cos, dow_sin, dow_cos, weekend, price_lag_1, price_lag_24, price_lag_48, price_lag_168, price_roll_mean_24, price_roll_std_24, price_roll_mean_168, price_roll_std_168 fill_history_hours: 504 forecast_deadline_local: 12:00 Europe/Berlin on the day before delivery (EPEX day-ahead gate closure) forecast_origin_local: 00:00 Europe/Berlin on the delivery day (D+1) forecast_run_times_utc: 06:00, 07:00, 08:00 gap_fill.load_actual_method: forecast load times the median actual/forecast ratio of the last 168 real hours gap_fill.load_ratio_hours: 168 gap_fill.long_gap_method: mean of the real values at the same hour 7 days earlier, 1 day earlier and 1 day later (later only if before the forecast origin) gap_fill.max_filled_load_hours: 96 gap_fill.max_filled_price_hours: 72 gap_fill.on_rule_violation: keep the run pending and retry at the next scheduled run gap_fill.price_backup_source: Energy-Charts / Fraunhofer ISE (CC BY 4.0) gap_fill.price_protected_hours_before_origin: 12 gap_fill.price_range_guard_hours: 336 gap_fill.price_range_margin_fraction: 0.1 gap_fill.seasonal_reference_offsets_hours: -168, -24, 24 gap_fill.short_gap_hours: 3 gap_fill.short_gap_method: linear interpolation between the real values on both sides horizon: 24 input_frequency: 1h input_shape: 168, 15 learning_rate: 0.001",
+    "text_sha256": "e6dfe915b21a9229d6e0855c6c1210f709882282db81a4f8f26b53d924aba239"
+  },
+  {
+    "chunk_id": "cnn_lstm_config:model_contract:3",
+    "source_id": "cnn_lstm_config",
+    "title": "Frozen model contract",
+    "text": "lookback: 168 loss: Huber lstm_dropout: 0.2 lstm_units: 64 max_epochs: 125 minimum_raw_history_hours: 336 missing_input_policy: fill_with_flags_v1 model: CNN-LSTM model_format: keras model_version: cnn_lstm_v1_frozen offline_test_first_origin_utc: 2024-05-15 05:00:00+00:00 offline_test_last_origin_utc: 2024-08-31 19:00:00+00:00 optimizer: Adam output_shape: 24 padding: causal pool_size: 2 retraining_policy: frozen_no_daily_fit seed: 56 target_col: price_eur_mwh training_first_origin_utc: 2022-09-07 19:00:00+00:00 training_last_origin_utc: 2024-01-27 13:00:00+00:00",
+    "text_sha256": "fafd74167230814f44bf1fe77872cdd5bfbf8e8f1d562536ec0c7ce95ea791e5"
   }
 ]

@@ -89,9 +89,10 @@ def test_dst_forecast_still_has_24_unique_utc_hours(origin):
 def test_duplicate_job_returns_completed_run_without_refetch(monkeypatch):
     monkeypatch.setattr(jobs, "verify_assets", lambda: {"artifacts_sha256": {"best_cnn_lstm.onnx": "hash"}})
     monkeypatch.setattr(jobs, "read_json", lambda path: {"model_version": "cnn_lstm_v1_frozen"})
-    monkeypatch.setattr(jobs.db, "claim_run", lambda *args: (1, "complete"))
-    monkeypatch.setattr(jobs, "fetch_observations", lambda origin: pytest.fail("idempotent run refetched SMARD"))
-    result = jobs.run_daily_forecast(datetime(2024, 1, 2, 13, tzinfo=UTC))
+    monkeypatch.setattr(jobs.db, "mark_overdue_runs_missed", lambda now: 0)
+    monkeypatch.setattr(jobs.db, "claim_run", lambda *args, **kwargs: (1, "complete"))
+    monkeypatch.setattr(jobs, "prepare_inputs", lambda *args: pytest.fail("idempotent run refetched SMARD"))
+    result = jobs.run_daily_forecast(datetime(2024, 1, 2, 7, tzinfo=UTC))
     assert result["status"] == "complete" and result["idempotent"] is True
 
 

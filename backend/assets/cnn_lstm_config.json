@@ -49,13 +49,39 @@
     "canonical_timezone": "UTC",
     "display_timezone": "Europe/Berlin",
     "input_frequency": "1h",
-    "scheduled_forecast_hour_utc": 12,
+    "forecast_origin_local": "00:00 Europe/Berlin on the delivery day (D+1)",
+    "forecast_run_times_utc": [
+        "06:00",
+        "07:00",
+        "08:00"
+    ],
+    "forecast_deadline_local": "12:00 Europe/Berlin on the day before delivery (EPEX day-ahead gate closure)",
     "minimum_raw_history_hours": 336,
+    "fill_history_hours": 504,
     "engineered_input_hours": 168,
-    "missing_input_policy": "reject_forecast",
+    "missing_input_policy": "fill_with_flags_v1",
     "retraining_policy": "frozen_no_daily_fit",
     "training_first_origin_utc": "2022-09-07 19:00:00+00:00",
     "training_last_origin_utc": "2024-01-27 13:00:00+00:00",
     "offline_test_first_origin_utc": "2024-05-15 05:00:00+00:00",
-    "offline_test_last_origin_utc": "2024-08-31 19:00:00+00:00"
+    "offline_test_last_origin_utc": "2024-08-31 19:00:00+00:00",
+    "gap_fill": {
+        "short_gap_hours": 3,
+        "short_gap_method": "linear interpolation between the real values on both sides",
+        "long_gap_method": "mean of the real values at the same hour 7 days earlier, 1 day earlier and 1 day later (later only if before the forecast origin)",
+        "seasonal_reference_offsets_hours": [
+            -168,
+            -24,
+            24
+        ],
+        "price_protected_hours_before_origin": 12,
+        "load_actual_method": "forecast load times the median actual/forecast ratio of the last 168 real hours",
+        "load_ratio_hours": 168,
+        "max_filled_price_hours": 72,
+        "max_filled_load_hours": 96,
+        "price_range_guard_hours": 336,
+        "price_range_margin_fraction": 0.1,
+        "price_backup_source": "Energy-Charts / Fraunhofer ISE (CC BY 4.0)",
+        "on_rule_violation": "keep the run pending and retry at the next scheduled run"
+    }
 }

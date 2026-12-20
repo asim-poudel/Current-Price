@@ -451,6 +451,29 @@ Missing-value handling required specifically for model construction is
 deliberately deferred to the feature/window-building stage so that this
 processed dataset remains faithful to the source.
 
+### 8.4 Live production data (version 2)
+
+The rules above describe the archived research dataset, which stays
+unchanged. The live backend handles missing SMARD hours differently since
+version 2 (December 2026):
+
+- Missing prices are first taken from Energy-Charts (Fraunhofer ISE), which
+  republishes the same official auction prices. They count as real values.
+- Gaps of 3 hours or less with real values on both sides are filled with a
+  straight line.
+- Longer gaps are filled with the average of the real values at the same
+  hour 7 days earlier, 1 day earlier and 1 day later (only if before the
+  forecast origin).
+- Missing actual load is estimated from the forecast load for the same hours
+  times the recent actual/forecast ratio.
+- Price gaps reaching the forecast origin, or long ones ending less than
+  12 hours before it, are not estimated; the run waits instead.
+
+Every stored live value carries a source tag in `hourly_observations`
+(`smard`, `energy_charts`, `filled_linear`, `filled_seasonal` or
+`filled_load_ratio`). Filled prices are never used to evaluate a forecast.
+See `docs/v2updates.pdf` for a full explanation.
+
 ---
 
 ## 9. Validation checks

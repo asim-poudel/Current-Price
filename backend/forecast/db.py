@@ -1,16 +1,23 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from .config import required_env
 
 
 class DatabaseUnavailable(RuntimeError):
     pass
+
+
+# Values that came from a real source. Anything else in a *_source column is
+# an estimate made by the gap-filling rules.
+REAL_SOURCES = ("smard", "energy_charts")
+_REAL_SQL = "('smard', 'energy_charts')"
 
 
 @contextmanager
@@ -39,18 +46,26 @@ def claim_run(
     model_sha256: str,
     input_start_utc: datetime,
     input_end_utc: datetime,
+    *,
+    delivery_date: date | None = None,
+    gate_closure_utc: datetime | None = None,
+    delivery_hours: int | None = None,
 ) -> tuple[int, str]:
     with connection() as conn, conn.cursor() as cursor:
         cursor.execute(
             """
             INSERT INTO forecast_runs (
                 forecast_origin_utc, model_version, model_sha256,
-                input_start_utc, input_end_utc, status, started_at
-            ) VALUES (%s, %s, %s, %s, %s, 'running', NOW())
+                input_start_utc, input_end_utc, status, started_at,
+                delivery_date, gate_closure_utc, delivery_hours
+            ) VALUES (%s, %s, %s, %s, %s, 'running', NOW(), %s, %s, %s)
             ON CONFLICT (forecast_origin_utc) DO NOTHING
             RETURNING id
             """,
-            (origin_utc, model_version, model_sha256, input_start_utc, input_end_utc),
+            (
+                origin_utc, model_version, model_sha256, input_start_utc, input_end_utc,
+                delivery_date, gate_closure_utc, delivery_hours,
+            ),
         )
         inserted = cursor.fetchone()
         if inserted:
@@ -73,10 +88,14 @@ def claim_run(
             SET status = 'running', started_at = NOW(), completed_at = NULL,
                 error_code = NULL, error_message = NULL,
                 model_version = %s, model_sha256 = %s,
-                input_start_utc = %s, input_end_utc = %s
+                input_start_utc = %s, input_end_utc = %s,
+                delivery_date = %s, gate_closure_utc = %s, delivery_hours = %s
             WHERE id = %s
             """,
-            (model_version, model_sha256, input_start_utc, input_end_utc, run["id"]),
+            (
+                model_version, model_sha256, input_start_utc, input_end_utc,
+                delivery_date, gate_closure_utc, delivery_hours, run["id"],
+            ),
         )
         return run["id"], "claimed"
 
@@ -87,11 +106,44 @@ def mark_run(run_id: int, status: str, error_code: str | None, message: str | No
             """
             UPDATE forecast_runs
             SET status = %s, error_code = %s, error_message = %s,
-                completed_at = CASE WHEN %s IN ('complete', 'failed') THEN NOW() ELSE NULL END
+                completed_at = CASE WHEN %s IN ('complete', 'failed', 'missed') THEN NOW() ELSE NULL END
             WHERE id = %s
             """,
             (status, error_code, message, status, run_id),
         )
+
+
+def mark_overdue_runs_missed(now: datetime) -> int:
+    """Close runs that were still waiting when their auction deadline passed."""
+    with connection() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE forecast_runs
+            SET status = 'missed', error_code = 'after_gate_closure',
+                error_message = 'The day-ahead auction closed before complete input data was available.',
+                completed_at = NOW()
+            WHERE status IN ('pending', 'running')
+              AND gate_closure_utc IS NOT NULL
+              AND gate_closure_utc <= %s
+            """,
+            (now,),
+        )
+        return cursor.rowcount
+
+
+def _keep_real(value_column: str, source_column: str) -> str:
+    """SQL that lets a new value replace the stored one unless that would
+    swap a real value for a filled estimate."""
+    replace = (
+        f"EXCLUDED.{source_column} IN {_REAL_SQL} "
+        f"OR hourly_observations.{source_column} NOT IN {_REAL_SQL}"
+    )
+    return (
+        f"{value_column} = CASE WHEN {replace} THEN EXCLUDED.{value_column} "
+        f"ELSE hourly_observations.{value_column} END, "
+        f"{source_column} = CASE WHEN {replace} THEN EXCLUDED.{source_column} "
+        f"ELSE hourly_observations.{source_column} END"
+    )
 
 
 def upsert_observations(observations: list[dict]) -> None:
@@ -101,31 +153,38 @@ def upsert_observations(observations: list[dict]) -> None:
             row["price_eur_mwh"],
             row["load_actual_mwh"],
             row["load_forecast_mwh"],
+            row.get("price_source", "smard"),
+            row.get("load_actual_source", "smard"),
+            row.get("load_forecast_source", "smard"),
         )
         for row in observations
     ]
     with connection() as conn, conn.cursor() as cursor:
         cursor.executemany(
-            """
+            f"""
             INSERT INTO hourly_observations (
-                timestamp_utc, price_eur_mwh, load_actual_mwh, load_forecast_mwh, fetched_at
-            ) VALUES (%s, %s, %s, %s, NOW())
+                timestamp_utc, price_eur_mwh, load_actual_mwh, load_forecast_mwh,
+                price_source, load_actual_source, load_forecast_source, fetched_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
             ON CONFLICT (timestamp_utc) DO UPDATE SET
-                price_eur_mwh = EXCLUDED.price_eur_mwh,
-                load_actual_mwh = EXCLUDED.load_actual_mwh,
-                load_forecast_mwh = EXCLUDED.load_forecast_mwh,
+                {_keep_real("price_eur_mwh", "price_source")},
+                {_keep_real("load_actual_mwh", "load_actual_source")},
+                {_keep_real("load_forecast_mwh", "load_forecast_source")},
                 fetched_at = NOW()
             """,
             values,
         )
 
 
-def store_forecast(run_id: int, points: list[dict]) -> None:
+def store_forecast(run_id: int, points: list[dict], quality: dict | None = None) -> None:
     values = [
         (run_id, point["horizon"], point["delivery_time_utc"], point["predicted_price_eur_mwh"])
         for point in points
     ]
+    quality = quality or {}
+    filled = quality.get("filled_hours", {})
     with connection() as conn, conn.cursor() as cursor:
+        cursor.execute("DELETE FROM forecast_points WHERE forecast_run_id = %s", (run_id,))
         cursor.executemany(
             """
             INSERT INTO forecast_points (
@@ -141,10 +200,20 @@ def store_forecast(run_id: int, points: list[dict]) -> None:
             """
             UPDATE forecast_runs
             SET status = 'complete', generated_at = NOW(), completed_at = NOW(),
-                error_code = NULL, error_message = NULL
+                error_code = NULL, error_message = NULL,
+                filled_price_hours = %s, filled_load_actual_hours = %s,
+                filled_load_forecast_hours = %s, recovered_price_hours = %s,
+                input_quality = %s
             WHERE id = %s
             """,
-            (run_id,),
+            (
+                filled.get("price_eur_mwh", 0),
+                filled.get("load_actual_mwh", 0),
+                filled.get("load_forecast_mwh", 0),
+                quality.get("recovered_price_hours", 0),
+                Jsonb(quality),
+                run_id,
+            ),
         )
 
 
@@ -162,9 +231,10 @@ def previous_forecast_rows(origin_utc: datetime) -> tuple[dict | None, list[dict
         if not run:
             return None, []
         cursor.execute(
-            """
+            f"""
             SELECT p.horizon, p.delivery_time_utc, p.predicted_price_eur_mwh,
-                   o.price_eur_mwh AS actual_price_eur_mwh
+                   CASE WHEN o.price_source IN {_REAL_SQL} THEN o.price_eur_mwh END
+                       AS actual_price_eur_mwh
             FROM forecast_points p
             LEFT JOIN hourly_observations o ON o.timestamp_utc = p.delivery_time_utc
             WHERE p.forecast_run_id = %s
@@ -175,24 +245,27 @@ def previous_forecast_rows(origin_utc: datetime) -> tuple[dict | None, list[dict
         return run, cursor.fetchall()
 
 
-def upsert_evaluation(run_id: int, available_hours: int, metrics: dict | None) -> None:
+def upsert_evaluation(
+    run_id: int, available_hours: int, expected_hours: int, metrics: dict | None
+) -> None:
     worst = metrics.get("worst_hour") if metrics else None
     with connection() as conn, conn.cursor() as cursor:
         cursor.execute(
             """
             INSERT INTO forecast_evaluations (
-                forecast_run_id, status, available_actual_hours, evaluated_at,
+                forecast_run_id, status, available_actual_hours, expected_actual_hours, evaluated_at,
                 mae_eur_mwh, rmse_eur_mwh, smape_pct, mape_guarded_pct,
                 mape_excluded_hours, mape_min_abs_actual_eur_mwh,
                 worst_delivery_time_utc, worst_actual_price_eur_mwh,
                 worst_predicted_price_eur_mwh, worst_absolute_error_eur_mwh
             ) VALUES (
-                %s, %s, %s, CASE WHEN %s = 24 THEN NOW() ELSE NULL END,
+                %s, %s, %s, %s, CASE WHEN %s THEN NOW() ELSE NULL END,
                 %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
             )
             ON CONFLICT (forecast_run_id) DO UPDATE SET
                 status = EXCLUDED.status,
                 available_actual_hours = EXCLUDED.available_actual_hours,
+                expected_actual_hours = EXCLUDED.expected_actual_hours,
                 evaluated_at = EXCLUDED.evaluated_at,
                 mae_eur_mwh = EXCLUDED.mae_eur_mwh,
                 rmse_eur_mwh = EXCLUDED.rmse_eur_mwh,
@@ -209,7 +282,8 @@ def upsert_evaluation(run_id: int, available_hours: int, metrics: dict | None) -
                 run_id,
                 "complete" if metrics else "pending",
                 available_hours,
-                available_hours,
+                expected_hours,
+                metrics is not None,
                 metrics.get("mae_eur_mwh") if metrics else None,
                 metrics.get("rmse_eur_mwh") if metrics else None,
                 metrics.get("smape_pct") if metrics else None,
@@ -258,9 +332,10 @@ def latest_evaluation_series() -> tuple[dict | None, list[dict]]:
         return None, []
     with connection() as conn, conn.cursor() as cursor:
         cursor.execute(
-            """
+            f"""
             SELECT p.horizon, p.delivery_time_utc, p.predicted_price_eur_mwh,
-                   o.price_eur_mwh AS actual_price_eur_mwh
+                   CASE WHEN o.price_source IN {_REAL_SQL} THEN o.price_eur_mwh END
+                       AS actual_price_eur_mwh
             FROM forecast_points p
             LEFT JOIN hourly_observations o ON o.timestamp_utc = p.delivery_time_utc
             WHERE p.forecast_run_id = %s

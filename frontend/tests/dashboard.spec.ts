@@ -64,6 +64,8 @@ test("forecast cards, table, Q&A, palette, and responsive layout", async ({ page
   await expect(page.getByText("Yesterday's MAE was 5.20 EUR/MWh.")).toBeVisible();
   await expect(page.getByText("dynamic:previous_evaluation")).toBeVisible();
   await expect(page.locator("footer")).toHaveText("• notjustauser • DATA SOURCE: SMARD");
+  await expect(page.getByText(/^Delivery day Tue, 29 Sept? 2026$/)).toBeVisible();
+  await expect(page.getByTestId("data-quality")).toHaveText("Issued 07:05 UTC, before the auction closed at 10:00 UTC. Inputs: 17 actual-load hours estimated from the load forecast; all other hours are real data.");
 
   await page.setViewportSize({ width: 390, height: 844 });
   const mobileIcon = await icon.evaluate((element) => {
@@ -158,4 +160,20 @@ test("handles incompatible, unavailable, and empty backends", async ({ page, req
   await page.goto("/");
   await expect(page.getByText("Awaiting first forecast", { exact: true })).toBeVisible();
   await expect(page.getByRole("table")).toHaveCount(0);
+});
+
+test("credits Energy-Charts when it supplied missing prices", async ({ page, request }) => {
+  await request.post("http://127.0.0.1:4010/__test/mode/recovered");
+  await page.goto("/");
+  await expect(page.getByTestId("data-quality")).toContainText("5 price hours taken from Energy-Charts");
+  await expect(page.locator("footer")).toHaveText("• notjustauser • DATA SOURCE: SMARD • ENERGY-CHARTS / FRAUNHOFER ISE (CC BY 4.0)");
+});
+
+test("explains a forecast missed at the auction deadline", async ({ page, request }) => {
+  await request.post("http://127.0.0.1:4010/__test/mode/missed");
+  await page.goto("/");
+  await expect(page.getByTestId("status-card")).toContainText("Forecast missed");
+  await expect(page.getByText("Forecast missed", { exact: true }).last()).toBeVisible();
+  await expect(page.getByText(/closed before complete source data was available/)).toBeVisible();
+  await expect(page.getByText("Last completed forecast", { exact: true })).toBeVisible();
 });

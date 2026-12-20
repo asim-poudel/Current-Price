@@ -1,6 +1,8 @@
 # Current Price
 
-Current Price forecasts Germany's next 24 day-ahead electricity prices. It combines recent SMARD market data, a frozen CNN-LSTM model, a FastAPI service, PostgreSQL storage, and a responsive Next.js dashboard. This guide explains the repository, the forecast pipeline, local setup, tests, and Vercel deployment.
+Current Price forecasts tomorrow's German day-ahead electricity prices before the auction closes. It combines recent SMARD market data, a frozen CNN-LSTM model, a FastAPI service, PostgreSQL storage, and a responsive Next.js dashboard. This guide explains the repository, the forecast pipeline, local setup, tests, and Vercel deployment.
+
+For a deeper explanation of the system concepts and implementation, see the [comprehensive project guide](docs/project-guide.md). Version 2 (missing-data filling and the pre-auction schedule) is explained for beginners in [docs/v2updates.pdf](docs/v2updates.pdf).
 
 ## Live deployment
 
@@ -8,26 +10,37 @@ Website: [https://current-price-hhh.vercel.app](https://current-price-hhh.vercel
 
 ## What the application shows
 
-The dashboard presents the current 24-hour forecast and the result of the previous forecast:
+The dashboard presents the forecast for the next delivery day and the result of the previous forecast:
 
-- A 24-hour day-ahead price chart and hourly values in EUR/MWh
+- A day-ahead price chart and hourly values in EUR/MWh for every hour of the delivery day
+- When the forecast was issued, and which input hours were recovered from Energy-Charts or estimated
 - Berlin and Coordinated Universal Time (UTC) delivery timestamps
-- Predicted prices compared with observed prices from SMARD
+- Predicted prices compared with the auction results
 - Mean absolute error (MAE), root mean squared error (RMSE), symmetric mean absolute percentage error (sMAPE), guarded MAPE, and the worst forecast hour
 - Project Q&A grounded in static model documentation and current evaluation data
 - Backend, model, database, and forecast status
 
 ## How forecasting works
 
-Each run uses a canonical forecast origin of 12:00 UTC:
+The EPEX day-ahead auction for tomorrow (day D+1) closes at 12:00 Berlin time today (day D). A forecast is only useful if it is made before that, so each run forecasts every hour of the next Berlin calendar day:
 
-1. The backend downloads price and load data from the newest three SMARD weekly blocks.
-2. It selects exactly 336 hourly observations from `origin - 336h` through `origin - 1h`.
-3. It rejects missing hours, duplicate timestamps, nulls, and nonfinite values. The backend never interpolates production data.
-4. The first 168 hours warm the lag and rolling features. The final 168 rows form the model input.
-5. The backend builds 15 features in the frozen training order, applies the stored scaler, and runs ONNX Runtime with an input shape of `(1, 168, 15)`.
-6. The model returns 24 scaled prices. The backend reverses the target scaling and stores one prediction for each UTC delivery hour.
-7. The next run evaluates the preceding forecast after all 24 observed prices are available.
+- **Forecast origin:** 00:00 Berlin on the delivery day (23:00 UTC in winter, 22:00 UTC in summer).
+- **Runs:** Vercel Cron calls the job at 06:00, 07:00 and 08:00 UTC. The second and third calls retry a run that had to wait; a finished run is never repeated.
+- **Deadline:** a run made after 12:00 Berlin on the day before delivery is recorded as `missed` instead of producing a forecast.
+
+Each run:
+
+1. Downloads 504 hours of price and load data from the newest five SMARD weekly files. The model uses the last 336 hours; the 168 hours before them are only used as references for gap filling.
+2. Takes any price hour SMARD is missing from [Energy-Charts](https://energy-charts.info) (Fraunhofer ISE, CC BY 4.0), which republishes the same official auction prices.
+3. Fills the remaining gaps with the version 2 rules in `backend/forecast/imputation.py`:
+   - 3 hours or less, with real values on both sides: a straight line between them.
+   - Longer: the average of the real values at the same hour 7 days earlier, 1 day earlier and 1 day later (only if still before the origin).
+   - Actual load: the TSO's forecast load for the same hours times the recent actual/forecast ratio. The last ~17 hours of actual load are never published before the run, so this happens every day.
+   - Prices in the 12 hours before the origin are never estimated by the long-gap rule, and there are limits on how many hours may be filled. If a rule cannot be met, the run stays `pending` and retries.
+4. Stores every value with its source (`smard`, `energy_charts`, `filled_linear`, `filled_seasonal` or `filled_load_ratio`). A real value always replaces a filled one later; a filled value never replaces a real one.
+5. Builds the 15 features in the frozen training order from the final 336 hours, applies the stored scaler, and runs ONNX Runtime with an input shape of `(1, 168, 15)`.
+6. Reverses the target scaling and stores one prediction per delivery hour: 24 normally, 23 on the spring clock-change day, and 24 of the 25 hours on the autumn one.
+7. Evaluates the previous delivery day against real auction prices only. Estimated prices are never used to score a forecast.
 
 The SMARD series are:
 
@@ -44,10 +57,10 @@ The model is frozen. Daily jobs run inference only and never retrain it.
 The backend owns ingestion and inference. PostgreSQL connects the scheduled job to the public API and dashboard:
 
 ```text
-SMARD API
-   |
-   v
-FastAPI daily job -> validation -> 15 features -> scaler -> ONNX model
+SMARD API     Energy-Charts (backup prices)
+   |               |
+   v               v
+FastAPI daily job -> gap filling -> 15 features -> scaler -> ONNX model
    |                                                     |
    +---------------- PostgreSQL <------------------------+
                          |
@@ -69,13 +82,15 @@ The repository separates deployable services from research and export artifacts:
 | `backend/app.py` | FastAPI routes, error envelopes, CORS, and request validation |
 | `backend/forecast/` | SMARD ingestion, feature engineering, ONNX inference, metrics, database access, jobs, and Q&A |
 | `backend/assets/` | Deployable ONNX model, scaler parameters, smoke fixture, RAG index, and SHA-256 manifest |
-| `backend/migrations/` | PostgreSQL schema |
+| `backend/migrations/` | PostgreSQL schema, applied in name order by `backend/migrate.py` |
 | `backend/tests/` | Backend contract, feature, job, metric, and API tests |
 | `frontend/app/` | Next.js App Router entry point and global design system |
 | `frontend/components/` | Dashboard, charts, forecast table, metrics, and Q&A components |
 | `frontend/lib/` | Typed API client and public response types |
 | `frontend/tests/` | Mock API and Playwright browser tests |
 | `scripts/local-smoke.ps1` | Docker-backed frontend and backend integration check |
+| `scripts/build_rag_index.py`, `scripts/refresh_manifest.py` | Rebuild the Q&A index and the asset checksums after documentation or configuration changes |
+| `docs/v2updates.pdf` | Beginner-friendly explanation of version 2 |
 | `scripts/export_model.py` | Controlled Keras-to-ONNX export and artifact refresh |
 | `notebook/` | Data preparation, feature, model, evaluation, and RAG notebooks |
 | `data/` | Archived SMARD source data and processed research data |
@@ -184,7 +199,18 @@ Invoke-RestMethod `
   -Headers @{ Authorization = "Bearer local-dev-secret" }
 ```
 
-A `pending` response means SMARD has not published every required hour. Database, model, authentication, and application failures return an error instead.
+A `pending` response means a required hour could not be recovered or filled within the rules; the message says which. A `missed` response means it is already past 12:00 Berlin, when tomorrow's auction closed. Database, model, authentication, and application failures return an error instead.
+
+To try the whole pipeline at any time of day without writing anything to the database, add `?dry_run=true`:
+
+```powershell
+Invoke-RestMethod `
+  -Method Post `
+  -Uri "http://localhost:8000/api/jobs/daily-forecast?dry_run=true" `
+  -Headers @{ Authorization = "Bearer local-dev-secret" }
+```
+
+The response lists the forecast and exactly which input hours were recovered or estimated.
 
 ## Verify the project
 
@@ -194,6 +220,13 @@ Run backend tests from `backend/`:
 
 ```powershell
 uv run --with-requirements requirements-dev.txt --python 3.12 python -m pytest
+```
+
+`tests/test_db_integration.py` also runs the migrations and database queries against a real PostgreSQL when `TEST_DATABASE_URL` points to a disposable database. It deletes all tables, so never point it at production:
+
+```powershell
+$env:TEST_DATABASE_URL = "postgresql://currentprice:currentprice_dev@localhost:5432/currentprice_test"
+uv run --with-requirements requirements-dev.txt --python 3.12 python -m pytest tests/test_db_integration.py
 ```
 
 Run frontend checks from `frontend/`:
@@ -229,7 +262,7 @@ Every public JSON response uses `schema_version: "1.0"`.
 | `GET` | `/api/evaluation/latest/series` | Predicted and observed hourly series | None |
 | `POST` | `/api/rag/ask` | Static, dynamic, or mixed project Q&A | Rate limited |
 | `GET` | `/api/jobs/daily-forecast` | Vercel Cron execution | Bearer secret |
-| `POST` | `/api/jobs/daily-forecast` | Manual retry | Bearer secret |
+| `POST` | `/api/jobs/daily-forecast` | Manual retry; add `?dry_run=true` to run every step without saving | Bearer secret |
 
 UTC is the canonical storage timezone. API rows also include Berlin display time, timezone abbreviation, and UTC offset.
 
@@ -246,7 +279,7 @@ Configure the backend project:
 - Region: Frankfurt (`fra1`)
 - Environment variables: `DATABASE_URL`, `GEMINI_API_KEY`, `CRON_SECRET`, `RATE_LIMIT_SALT`, and `ALLOWED_ORIGINS`
 
-Create a Neon PostgreSQL database and run `backend/migrate.py` against its connection string before the first forecast. The backend cron runs at `0 13 * * *` UTC and keeps a canonical 12:00 UTC forecast origin.
+Create a Neon PostgreSQL database and run `backend/migrate.py` against its connection string before the first forecast, and again before deploying a version that adds a migration. Each migration only adds to the schema and can be run more than once. The backend cron calls the job at `0 6`, `0 7` and `0 8` UTC; each run forecasts the next Berlin day and must finish before 12:00 Berlin.
 
 ### Deploy the frontend
 
@@ -273,6 +306,15 @@ scripts\.venv\Scripts\python.exe scripts\export_model.py
 
 The exporter produces the opset 18 ONNX model, verifies Keras parity, refreshes scaler parameters and smoke data, copies RAG assets, and updates SHA-256 hashes.
 
+After editing `models/cnn_lstm_config.json` or `docs/rag_sources/static_model_evaluation.md`, copy the config to `backend/assets/`, rebuild the Q&A index and refresh the hashes (no TensorFlow needed; only changed sections are re-embedded, which needs `GEMINI_API_KEY`):
+
+```powershell
+python scripts\build_rag_index.py
+python scripts\refresh_manifest.py
+```
+
+The backend refuses to run when any asset differs from its recorded hash. Keep the JSON and text assets with LF line endings so the committed bytes match the hashes.
+
 ## Troubleshooting local setup
 
 Use the backend health response and the dashboard notice to identify the failing layer:
@@ -283,7 +325,9 @@ Use the backend health response and the dashboard notice to identify the failing
 | `Backend unavailable` | Confirm FastAPI is listening on port `8000` and open `/api/health` |
 | `Database unavailable` | Start Docker, run `docker compose up -d --wait postgres`, and apply the migration |
 | Browser reports a CORS failure | Add the exact frontend origin to `ALLOWED_ORIGINS` without a trailing slash |
-| Dashboard has no forecast | Run the manual job and inspect its `complete`, `pending`, or error response |
+| Dashboard has no forecast | Run the manual job and inspect its `complete`, `pending`, `missed`, or error response |
+| Dashboard shows `Data pending` | The latest run is waiting; `/api/health` shows its `error_code` (`fill_not_allowed` or `source_incomplete`). It retries at the next scheduled hour |
+| Dashboard shows `Forecast missed` | No run completed before 12:00 Berlin; check the Vercel cron logs for that morning |
 | Static Q&A fails | Set `GEMINI_API_KEY`; metric-only questions do not require Gemini |
 
 Stop the local database without deleting its data:
